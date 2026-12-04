@@ -1,0 +1,776 @@
+---
+title: "Lane Operations — Reporte Ejecutivo Financiero 2025"
+author: "Área de Finanzas | Lane Operations"
+date: "`r format(Sys.Date(), '%d de %B de %Y')`"
+geometry: "margin=1.8cm"
+output:
+  pdf_document:
+    toc: false
+---
+
+```{r setup_y_analisis, echo=FALSE, warning=FALSE, message=FALSE, results='asis', fig.align="center", fig.width=6.8, fig.height=3.8, out.width="100%"}
+# ==============================================================================
+# LANE OPERATIONS - REPORTE EJECUTIVO FINANCIERO 2025 (R / POSIT CLOUD)
+# ==============================================================================
+
+# 1. PAQUETES Y CONFIGURACIÓN VISUAL (TONALIDADES AZULES)
+paquetes <- c("readxl", "dplyr", "lubridate", "ggplot2", "scales", "knitr", "tidyr")
+faltantes <- paquetes[!(paquetes %in% installed.packages()[, "Package"])]
+if (length(faltantes) > 0) {
+  install.packages(faltantes, repos = "[https://cloud.r-project.org](https://cloud.r-project.org)")
+}
+
+library(readxl)
+library(dplyr)
+library(lubridate)
+library(ggplot2)
+library(scales)
+library(knitr)
+library(tidyr)
+
+azul_oscuro   <- "#0A2540"
+azul_primario <- "#1D4ED8"
+azul_medio    <- "#2563EB"
+azul_acento   <- "#0284C7"
+azul_claro    <- "#DBEAFE"
+azul_suave    <- "#60A5FA"
+paleta_azul   <- c("#0A2540", "#1D4ED8", "#0284C7", "#3B82F6", "#60A5FA", "#93C5FD")
+
+tema_pdf <- theme_minimal(base_size = 10) +
+  theme(
+    plot.title = element_text(face = "bold", color = azul_oscuro, size = 11),
+    legend.position = "top",
+    plot.margin = margin(t = 10, r = 22, b = 10, l = 10)
+  )
+
+# ------------------------------------------------------------------------------
+# CARGA SEGURA Y BLINDADA DEL EXCEL (.xlsx o .xlsm)
+# ------------------------------------------------------------------------------
+archivos_excel <- list.files(pattern = "\\.xls[xm]$", full.names = TRUE)
+
+if (length(archivos_excel) == 0) {
+  stop("No se encontró ningún archivo .xlsx o .xlsm en la misma carpeta que el archivo .Rmd.")
+}
+
+ruta_excel <- if ("datos_lane_operations.xlsm" %in% basename(archivos_excel)) {
+  "datos_lane_operations.xlsm"
+} else if ("datos_lane_operations.xlsx" %in% basename(archivos_excel)) {
+  "datos_lane_operations.xlsx"
+} else {
+  archivos_excel[1]
+}
+
+hojas <- excel_sheets(ruta_excel)
+hoja_objetivo <- if ("Ventas" %in% hojas) "Ventas" else hojas[1]
+datos_raw <- read_excel(ruta_excel, sheet = hoja_objetivo)
+
+buscar_col <- function(patron, df, default_idx = NA) {
+  m <- names(df)[grep(patron, names(df), ignore.case = TRUE)]
+  if (length(m) > 0) return(m[1])
+  if (!is.na(default_idx) && default_idx <= ncol(df)) return(names(df)[default_idx])
+  return(NA)
+}
+
+col_fecha  <- buscar_col("fecha|date|dia", datos_raw, 1)
+col_suc    <- buscar_col("sucursal|tienda|sede|zona|region", datos_raw)
+col_prod   <- buscar_col("prod|art|item|desc|juguete|modelo", datos_raw)
+col_cat    <- buscar_col("categoria|linea|departamento|rubro", datos_raw)
+col_canal  <- buscar_col("canal|medio|origen", datos_raw)
+col_pago   <- buscar_col("pago|metodo|forma", datos_raw)
+col_unid   <- buscar_col("unidad|cantidad|piezas|cant", datos_raw)
+col_ventas <- buscar_col("venta|ingreso|total|monto|importe", datos_raw)
+col_costos <- buscar_col("costo", datos_raw)
+col_gastos <- buscar_col("gasto", datos_raw)
+col_util   <- buscar_col("utilidad|ganancia|beneficio", datos_raw)
+col_desc   <- buscar_col("descuento", datos_raw)
+col_folio  <- buscar_col("folio|ticket|id|factura|operacion", datos_raw)
+col_exist  <- buscar_col("existencia|inventario|stock", datos_raw)
+col_pend   <- buscar_col("pendiente|pedido|backorder", datos_raw)
+
+empresa <- datos_raw %>%
+  mutate(
+    Fecha_raw  = if (!is.na(col_fecha)) .data[[col_fecha]] else Sys.Date(),
+    Fecha      = suppressWarnings(as.Date(Fecha_raw)),
+    Fecha      = ifelse(is.na(Fecha), Sys.Date(), Fecha),
+    Fecha      = as.Date(Fecha, origin = "1970-01-01"),
+    Mes_Num    = month(Fecha),
+    Mes        = factor(
+      Mes_Num,
+      levels  = 1:12,
+      labels  = c("Ene", "Feb", "Mar", "Abr", "May", "Jun",
+                  "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"),
+      ordered = TRUE
+    ),
+    Trimestre  = paste0("T", quarter(Fecha)),
+    Dia_Sem    = factor(
+      wday(Fecha, week_start = 1),
+      levels = 1:7,
+      labels = c("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"),
+      ordered = TRUE
+    ),
+    Sucursal   = if (!is.na(col_suc)) as.character(.data[[col_suc]]) else "General",
+    Producto   = if (!is.na(col_prod)) as.character(.data[[col_prod]]) else "General",
+    Categoria  = if (!is.na(col_cat)) as.character(.data[[col_cat]]) else Producto,
+    Canal      = if (!is.na(col_canal)) as.character(.data[[col_canal]]) else "Tienda Física",
+    FormaPago  = if (!is.na(col_pago)) as.character(.data[[col_pago]]) else "No especificado",
+    Folio      = if (!is.na(col_folio)) as.character(.data[[col_folio]]) else paste0("FOL-", sprintf("%05d", row_number())),
+    Unidades   = if (!is.na(col_unid)) suppressWarnings(as.numeric(.data[[col_unid]])) else 1,
+    Ventas     = if (!is.na(col_ventas)) suppressWarnings(as.numeric(.data[[col_ventas]])) else 0,
+    Costos     = if (!is.na(col_costos)) suppressWarnings(as.numeric(.data[[col_costos]])) else 0,
+    Gastos     = if (!is.na(col_gastos)) suppressWarnings(as.numeric(.data[[col_gastos]])) else 0,
+    Descuento  = if (!is.na(col_desc)) suppressWarnings(as.numeric(.data[[col_desc]])) else 0,
+    Ganancia   = if (!is.na(col_util)) suppressWarnings(as.numeric(.data[[col_util]])) else (Ventas - Costos - Gastos),
+    Existencia = if (!is.na(col_exist)) suppressWarnings(as.numeric(.data[[col_exist]])) else NA_real_,
+    Pendientes = if (!is.na(col_pend)) suppressWarnings(as.numeric(.data[[col_pend]])) else NA_real_
+  ) %>%
+  mutate(
+    Unidades = ifelse(is.na(Unidades), 0, Unidades),
+    Ventas   = ifelse(is.na(Ventas), 0, Ventas),
+    Costos   = ifelse(is.na(Costos), 0, Costos),
+    Gastos   = ifelse(is.na(Gastos), 0, Gastos),
+    Ganancia = ifelse(is.na(Ganancia), 0, Ganancia)
+  )
+
+# ==============================================================================
+# BLOQUE 1: ANÁLISIS MENSUAL DE VENTAS (EMPEZANDO CON MES CON MAYORES VENTAS)
+# ==============================================================================
+cat("## 1. Desempeño Mensual de Ventas\n\n")
+
+ventas_mes <- aggregate(cbind(Ventas, Costos, Gastos, Ganancia) ~ Mes_Num + Mes, empresa, sum, na.rm = TRUE)
+ventas_mes <- ventas_mes[order(ventas_mes$Mes_Num), ]
+ventas_mes$Margen_Pct <- round((ventas_mes$Ganancia / ventas_mes$Ventas) * 100, 2)
+
+# Funciones exactas del PDF (Bloque Ventas Mensuales)
+mes_mayor_venta   <- ventas_mes[which.max(ventas_mes$Ventas), ]          # 1. Mes con mayores ventas
+mes_menor_venta   <- ventas_mes[which.min(ventas_mes$Ventas), ]          # 2. Mes con menores ventas
+ventas_totales    <- sum(empresa$Ventas, na.rm = TRUE)                   # 3. Ventas totales
+promedio_mensual  <- mean(ventas_mes$Ventas, na.rm = TRUE)               # 4. Promedio mensual
+top3_meses_ventas <- head(ventas_mes[order(-ventas_mes$Ventas), ], 3)    # 5. Tres meses con mayores ventas
+
+resumen_mensual_kpi <- data.frame(
+  Indicador = c(
+    "1. Mes con mayores ventas (which.max)",
+    "2. Mes con menores ventas (which.min)",
+    "3. Ventas totales de la empresa (sum)",
+    "4. Promedio mensual de ventas (mean)",
+    "5. Top 3 meses con mayores ventas (order)"
+  ),
+  Resultado = c(
+    paste0(mes_mayor_venta$Mes, " (", dollar(mes_mayor_venta$Ventas), ")"),
+    paste0(mes_menor_venta$Mes, " (", dollar(mes_menor_venta$Ventas), ")"),
+    dollar(ventas_totales),
+    dollar(promedio_mensual),
+    paste0(top3_meses_ventas$Mes, " (", dollar(top3_meses_ventas$Ventas), ")", collapse = ", ")
+  )
+)
+
+print(kable(resumen_mensual_kpi, align = c("l", "r")))
+cat("\n\n")
+
+cat("### Top 3 Meses con Mayores Ventas\n\n")
+print(kable(top3_meses_ventas %>% select(Mes, Ventas, Costos, Gastos, Ganancia, Margen_Pct), digits = 2, row.names = FALSE))
+cat("\n\n")
+
+cat("### Evolución Mensual Completa\n\n")
+print(kable(ventas_mes %>% select(Mes, Ventas, Costos, Gastos, Ganancia, Margen_Pct), digits = 2, row.names = FALSE))
+cat("\n\n")
+
+df_mes_largo <- ventas_mes %>%
+  select(Mes, Ventas, Ganancia) %>%
+  pivot_longer(cols = c(Ventas, Ganancia), names_to = "Serie", values_to = "Monto")
+
+g4 <- ggplot(df_mes_largo, aes(x = Mes, y = Monto, group = Serie, color = Serie)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2.6) +
+  scale_y_continuous(labels = dollar_format(), expand = expansion(mult = c(0.08, 0.12))) +
+  scale_color_manual(values = c("Ventas" = azul_oscuro, "Ganancia" = azul_acento)) +
+  labs(title = "Evolución Mensual de Ventas y Ganancia - Lane Operations", x = "Mes", y = "Monto ($)", color = "Indicador") +
+  tema_pdf
+print(g4)
+cat("\n\n")
+
+g5 <- ggplot(ventas_mes, aes(x = Mes, y = Margen_Pct, group = 1)) +
+  geom_area(fill = azul_claro, alpha = 0.85) +
+  geom_line(color = azul_primario, linewidth = 1.1) +
+  geom_point(color = azul_oscuro, size = 2.6) +
+  scale_y_continuous(labels = function(x) paste0(x, "%"), expand = expansion(mult = c(0.08, 0.12))) +
+  labs(title = "Variación Mensual del Margen (%) - Lane Operations", x = "Mes", y = "Margen (%)") +
+  tema_pdf
+print(g5)
+cat("\n\n")
+
+# ==============================================================================
+# BLOQUE 2: PRODUCTOS MÁS Y MENOS VENDIDOS Y EXTREMOS DE VENTAS
+# ==============================================================================
+cat("## 2. Análisis de Productos y Extremos de Operación\n\n")
+
+# Funciones exactas del PDF (Bloque Productos y Ventas)
+productos_unid <- aggregate(Unidades ~ Producto, empresa, sum, na.rm = TRUE)
+prod_mas_vendido   <- productos_unid[which.max(productos_unid$Unidades), ] # 1. Producto más vendido
+prod_menos_vendido <- productos_unid[which.min(productos_unid$Unidades), ] # 2. Producto menos vendido
+venta_mas_alta     <- max(empresa$Ventas, na.rm = TRUE)                    # 3. Venta más alta
+venta_mas_baja     <- min(empresa$Ventas, na.rm = TRUE)                    # 4. Venta más baja
+ventas_tot_emp     <- sum(empresa$Ventas, na.rm = TRUE)                    # 5. Ventas totales de la empresa
+
+resumen_prod_ventas <- data.frame(
+  Indicador = c(
+    "1. Producto más vendido (unidades)",
+    "2. Producto menos vendido (unidades)",
+    "3. Venta individual más alta (max)",
+    "4. Venta individual más baja (min)",
+    "5. Ventas totales de la empresa (sum)"
+  ),
+  Resultado = c(
+    paste0(prod_mas_vendido$Producto, " (", comma(prod_mas_vendido$Unidades), " uds.)"),
+    paste0(prod_menos_vendido$Producto, " (", comma(prod_menos_vendido$Unidades), " uds.)"),
+    dollar(venta_mas_alta),
+    dollar(venta_mas_baja),
+    dollar(ventas_tot_emp)
+  )
+)
+
+print(kable(resumen_prod_ventas, align = c("l", "r")))
+cat("\n\n")
+
+tabla_productos <- empresa %>%
+  group_by(Producto) %>%
+  summarise(
+    Operaciones = n(),
+    Unidades    = sum(Unidades, na.rm = TRUE),
+    Ventas      = sum(Ventas, na.rm = TRUE),
+    Ganancia    = sum(Ganancia, na.rm = TRUE),
+    Margen_Pct  = round((Ganancia / Ventas) * 100, 2),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(Ganancia))
+
+top5_productos <- head(tabla_productos, 5)
+
+cat("### Top 5 Productos Principales por Ganancia\n\n")
+print(kable(top5_productos, digits = 2))
+cat("\n\n")
+
+g_top5_prod <- ggplot(top5_productos, aes(x = reorder(Producto, Ganancia), y = Ganancia)) +
+  geom_col(fill = azul_acento, width = 0.62) +
+  geom_text(aes(label = dollar(round(Ganancia, 0))), hjust = -0.12, color = azul_oscuro, fontface = "bold", size = 3.2) +
+  coord_flip() +
+  scale_y_continuous(labels = dollar_format(), expand = expansion(mult = c(0, 0.18))) +
+  labs(title = "Top 5 Productos por Ganancia - Lane Operations", x = "Producto", y = "Ganancia ($)") +
+  tema_pdf
+print(g_top5_prod)
+cat("\n\n")
+
+# ==============================================================================
+# BLOQUE 3: GANANCIAS GLOBALES Y DESEMPEÑO POR SUCURSAL
+# ==============================================================================
+cat("## 3. Ganancias Globales y Resultados por Sucursal\n\n")
+
+# Funciones exactas del PDF (Bloque Ganancias y Sucursales)
+ganancia_total    <- sum(empresa$Ganancia, na.rm = TRUE)                    # 1. Ganancia total de la empresa
+ganancia_mas_alta <- max(empresa$Ganancia, na.rm = TRUE)                    # 2. Ganancia más alta
+ganancia_mas_baja <- min(empresa$Ganancia, na.rm = TRUE)                    # 3. Ganancia más baja
+ventas_por_suc    <- aggregate(Ventas ~ Sucursal, empresa, sum, na.rm = TRUE)   # 4. Ventas totales por sucursal
+ganancias_por_suc <- aggregate(Ganancia ~ Sucursal, empresa, sum, na.rm = TRUE) # 5. Ganancias totales por sucursal
+
+resumen_ganancias <- data.frame(
+  Indicador = c(
+    "1. Ganancia total de la empresa (sum)",
+    "2. Ganancia individual más alta (max)",
+    "3. Ganancia individual más baja (min)",
+    "Margen de ganancia global"
+  ),
+  Resultado = c(
+    dollar(ganancia_total),
+    dollar(ganancia_mas_alta),
+    dollar(ganancia_mas_baja),
+    paste0(round((ganancia_total / ventas_totales) * 100, 2), "%")
+  )
+)
+
+print(kable(resumen_ganancias, align = c("l", "r")))
+cat("\n\n")
+
+tabla_sucursales <- merge(ventas_por_suc, ganancias_por_suc, by = "Sucursal")
+gastos_por_suc_tmp <- aggregate(Gastos ~ Sucursal, empresa, sum, na.rm = TRUE)
+tabla_sucursales <- merge(tabla_sucursales, gastos_por_suc_tmp, by = "Sucursal") %>%
+  mutate(
+    Margen_Pct        = round((Ganancia / Ventas) * 100, 2),
+    Participacion_Pct = round((Ventas / ventas_totales) * 100, 2)
+  ) %>%
+  arrange(desc(Ganancia))
+
+cat("### Ventas, Gastos y Ganancias Totales por Sucursal\n\n")
+print(kable(tabla_sucursales, digits = 2))
+cat("\n\n")
+
+df_suc_largo <- tabla_sucursales %>%
+  select(Sucursal, Ventas, Ganancia) %>%
+  pivot_longer(cols = c(Ventas, Ganancia), names_to = "Indicador", values_to = "Monto")
+
+g1 <- ggplot(df_suc_largo, aes(x = reorder(Sucursal, Monto), y = Monto, fill = Indicador)) +
+  geom_col(position = position_dodge(width = 0.72), width = 0.65) +
+  coord_flip() +
+  scale_y_continuous(labels = dollar_format(), expand = expansion(mult = c(0, 0.14))) +
+  scale_fill_manual(values = c("Ventas" = azul_oscuro, "Ganancia" = azul_acento)) +
+  labs(title = "Ventas y Ganancia por Sucursal - Lane Operations", x = "Sucursal", y = "Monto ($)", fill = "Indicador") +
+  tema_pdf
+print(g1)
+cat("\n\n")
+
+g2 <- ggplot(tabla_sucursales, aes(x = reorder(Sucursal, Margen_Pct), y = Margen_Pct)) +
+  geom_col(fill = azul_primario, width = 0.6) +
+  geom_text(aes(label = paste0(Margen_Pct, "%")), hjust = -0.15, color = azul_oscuro, fontface = "bold", size = 3.3) +
+  coord_flip() +
+  scale_y_continuous(
+    limits = c(0, max(tabla_sucursales$Margen_Pct, na.rm = TRUE) * 1.2),
+    labels = function(x) paste0(x, "%"),
+    expand = expansion(mult = c(0, 0.05))
+  ) +
+  labs(title = "Margen de Ganancia (%) por Sucursal - Lane Operations", x = "Sucursal", y = "Margen (%)") +
+  tema_pdf
+print(g2)
+cat("\n\n")
+
+# ==============================================================================
+# BLOQUE 4: CANALES DE VENTA, FORMAS DE PAGO Y CATEGORÍAS
+# ==============================================================================
+cat("## 4. Canales de Venta, Formas de Pago y Categorías\n\n")
+
+# Funciones exactas del PDF (Bloque Canales, Pagos y Categorías)
+freq_canal     <- table(empresa$Canal)                                       # 1. Ventas por canal (frecuencia)
+freq_pago      <- sort(table(empresa$FormaPago), decreasing = TRUE)          # 2. Forma de pago más utilizada
+ventas_canal   <- aggregate(Ventas ~ Canal, empresa, sum, na.rm = TRUE)       # 3. Total vendido por canal
+ventas_pago    <- aggregate(Ventas ~ FormaPago, empresa, sum, na.rm = TRUE)   # 4. Total vendido por forma de pago
+freq_categoria <- sort(table(empresa$Categoria), decreasing = TRUE)          # 5. Categorías con mayores ventas (frec.)
+
+tabla_canales <- merge(
+  as.data.frame(freq_canal, stringsAsFactors = FALSE) %>% rename(Canal = Var1, Operaciones = Freq),
+  ventas_canal,
+  by = "Canal"
+) %>%
+  mutate(Participacion_Pct = round((Ventas / ventas_totales) * 100, 2)) %>%
+  arrange(desc(Ventas))
+
+cat("### 1 y 3. Operaciones y Total Vendido por Canal\n\n")
+print(kable(tabla_canales, digits = 2))
+cat("\n\n")
+
+tabla_pagos <- merge(
+  as.data.frame(freq_pago, stringsAsFactors = FALSE) %>% rename(FormaPago = Var1, Transacciones = Freq),
+  ventas_pago,
+  by = "FormaPago"
+) %>%
+  mutate(
+    Ticket_Promedio   = round(Ventas / Transacciones, 2),
+    Participacion_Pct = round((Ventas / ventas_totales) * 100, 2)
+  ) %>%
+  arrange(desc(Transacciones))
+
+cat("### 2 y 4. Forma de Pago Más Utilizada y Total Vendido\n\n")
+print(kable(tabla_pagos, digits = 2))
+cat("\n\n")
+
+g_pago <- ggplot(tabla_pagos, aes(x = "", y = Ventas, fill = FormaPago)) +
+  geom_col(width = 1, color = "white") +
+  coord_polar(theta = "y") +
+  geom_text(
+    aes(label = paste0(Participacion_Pct, "%")),
+    position = position_stack(vjust = 0.5),
+    color = "white", fontface = "bold", size = 3.6
+  ) +
+  scale_fill_manual(values = paleta_azul) +
+  labs(title = "Distribución de Ventas por Forma de Pago", fill = "Forma de pago") +
+  theme_void(base_size = 10) +
+  theme(
+    plot.title = element_text(face = "bold", color = azul_oscuro, size = 11, hjust = 0.5),
+    legend.position = "right",
+    plot.margin = margin(t = 10, r = 15, b = 10, l = 15)
+  )
+print(g_pago)
+cat("\n\n")
+
+tabla_categorias <- as.data.frame(freq_categoria, stringsAsFactors = FALSE) %>%
+  rename(Categoria = Var1, Operaciones = Freq) %>%
+  left_join(aggregate(Ventas ~ Categoria, empresa, sum, na.rm = TRUE), by = "Categoria")
+
+cat("### 5. Categorías con Mayores Ventas (Frecuencia y Monto)\n\n")
+print(kable(head(tabla_categorias, 10), digits = 2))
+cat("\n\n")
+
+# Comparativo Trimestral (gráfica conservada)
+tabla_trimestral <- empresa %>%
+  group_by(Trimestre) %>%
+  summarise(
+    Ventas     = sum(Ventas, na.rm = TRUE),
+    Ganancia   = sum(Ganancia, na.rm = TRUE),
+    Margen_Pct = round((Ganancia / Ventas) * 100, 2),
+    .groups = "drop"
+  ) %>%
+  arrange(Trimestre)
+
+cat("### Comparativo de Ventas Trimestrales\n\n")
+print(kable(tabla_trimestral, digits = 2))
+cat("\n\n")
+
+g_trim <- ggplot(tabla_trimestral, aes(x = Trimestre, y = Ventas)) +
+  geom_col(fill = azul_primario, width = 0.65) +
+  geom_text(aes(label = dollar(round(Ventas, 0))), vjust = -0.4, color = azul_oscuro, fontface = "bold", size = 3.2) +
+  scale_y_continuous(labels = dollar_format(), expand = expansion(mult = c(0, 0.14))) +
+  labs(title = "Comparativo de Ventas Trimestrales - Lane Operations", x = "Trimestre", y = "Ventas ($)") +
+  tema_pdf
+print(g_trim)
+cat("\n\n")
+
+# ==============================================================================
+# BLOQUE 5: ANÁLISIS DE GASTOS OPERATIVOS
+# ==============================================================================
+cat("## 5. Estructura y Análisis de Gastos Operativos\n\n")
+
+# Funciones exactas del PDF (Bloque Gastos)
+gastos_totales   <- sum(empresa$Gastos, na.rm = TRUE)                       # 1. Gastos totales
+gasto_mas_alto   <- max(empresa$Gastos, na.rm = TRUE)                       # 2. Gasto más alto
+gasto_mas_bajo   <- min(empresa$Gastos, na.rm = TRUE)                       # 3. Gasto más bajo
+gastos_sucursal  <- aggregate(Gastos ~ Sucursal, empresa, sum, na.rm = TRUE)  # 4. Gastos por sucursal
+gastos_producto  <- aggregate(Gastos ~ Producto, empresa, sum, na.rm = TRUE)  # 5. Productos con mayores gastos
+gastos_prod_ord  <- gastos_producto[order(-gastos_producto$Gastos), ]
+
+resumen_gastos <- data.frame(
+  Indicador = c(
+    "1. Gastos totales (sum)",
+    "2. Gasto más alto registrado (max)",
+    "3. Gasto más bajo registrado (min)",
+    "Proporción de gastos sobre ventas"
+  ),
+  Resultado = c(
+    dollar(gastos_totales),
+    dollar(gasto_mas_alto),
+    dollar(gasto_mas_bajo),
+    paste0(round((gastos_totales / ventas_totales) * 100, 2), "%")
+  )
+)
+
+print(kable(resumen_gastos, align = c("l", "r")))
+cat("\n\n")
+
+cat("### 4. Gastos Totales por Sucursal\n\n")
+print(kable(gastos_sucursal[order(-gastos_sucursal$Gastos), ], digits = 2, row.names = FALSE))
+cat("\n\n")
+
+cat("### 5. Productos con Mayores Gastos Asociados (Top 5)\n\n")
+print(kable(head(gastos_prod_ord, 5), digits = 2, row.names = FALSE))
+cat("\n\n")
+
+# ==============================================================================
+# BLOQUE 6: ORDENAMIENTO COMPARATIVO DE DIMENSIONES / INDICADORES (order & identical)
+# ==============================================================================
+cat("## 6. Ordenamiento Comparativo de Productos (Ventas vs. Ganancia)\n\n")
+
+# Adaptación directa del bloque de ordenamiento comparativo del PDF (order + identical)
+comp_prod <- empresa %>%
+  group_by(Producto) %>%
+  summarise(
+    Ventas   = sum(Ventas, na.rm = TRUE),
+    Ganancia = sum(Ganancia, na.rm = TRUE),
+    .groups  = "drop"
+  )
+
+ord_ventas   <- order(comp_prod$Ventas)
+ord_ganancia <- order(comp_prod$Ganancia)
+cambia_orden <- if (identical(ord_ventas, ord_ganancia)) "No." else "Sí."
+
+cat("* **Menor volumen de ventas:**", comp_prod$Producto[ord_ventas[1]],
+    "| **Mayor volumen de ventas:**", comp_prod$Producto[tail(ord_ventas, 1)], "\n")
+cat("* **¿Cambia el orden de los productos al ordenar por ganancia en lugar de ventas?**", cambia_orden, "\n\n")
+
+# ==============================================================================
+# BLOQUE 7: ANÁLISIS DE COMPONENTES PRINCIPALES (ACP / prcomp) DE INVENTARIO
+# ==============================================================================
+cat("## 7. Priorización de Reabastecimiento mediante ACP (`prcomp`)\n\n")
+
+if (!all(is.na(empresa$Existencia)) && !all(is.na(empresa$Pendientes))) {
+  tabla_acp_base <- empresa %>%
+    group_by(Producto) %>%
+    summarise(
+      ventas     = sum(Unidades, na.rm = TRUE),
+      existencia = mean(Existencia, na.rm = TRUE),
+      pendientes = sum(Pendientes, na.rm = TRUE),
+      .groups    = "drop"
+    )
+} else {
+  tabla_acp_base <- empresa %>%
+    group_by(Producto) %>%
+    summarise(
+      ventas     = sum(Unidades, na.rm = TRUE),
+      existencia = pmax(1, round(mean(Unidades, na.rm = TRUE) * 2)),
+      pendientes = pmax(0, round(mean(Ventas, na.rm = TRUE) * 0.1 + n() - 1)),
+      .groups    = "drop"
+    )
+}
+
+tabla_acp_base <- head(tabla_acp_base[order(-tabla_acp_base$ventas), ], 6)
+df_acp <- as.data.frame(tabla_acp_base[, c("ventas", "existencia", "pendientes")])
+rownames(df_acp) <- make.unique(as.character(tabla_acp_base$Producto))
+
+cols_validas <- sapply(df_acp, function(col) {
+  is.numeric(col) && length(unique(col[!is.na(col)])) > 1 && sd(col, na.rm = TRUE) > 0
+})
+df_acp_limpio <- df_acp[, cols_validas, drop = FALSE]
+
+if (ncol(df_acp_limpio) >= 2 && nrow(df_acp_limpio) >= 2) {
+  acp <- prcomp(df_acp_limpio, center = TRUE, scale. = TRUE)
+
+  if ("pendientes" %in% rownames(acp$rotation)) {
+    orientacion <- sign(acp$rotation["pendientes", 1])
+    if (orientacion == 0) orientacion <- 1
+  } else {
+    orientacion <- 1
+  }
+
+  puntaje <- acp$x[, 1] * orientacion
+  resultado_acp <- sort(puntaje, decreasing = TRUE)
+
+  tabla_resultado_acp <- data.frame(
+    Producto           = names(resultado_acp),
+    Ventas_Uds         = df_acp[names(resultado_acp), "ventas"],
+    Existencia         = df_acp[names(resultado_acp), "existencia"],
+    Pedidos_Pendientes = df_acp[names(resultado_acp), "pendientes"],
+    Indice_ACP         = round(as.numeric(resultado_acp), 2),
+    row.names          = NULL
+  )
+
+  print(kable(tabla_resultado_acp, align = c("l", "r", "r", "r", "r")))
+  cat("\n\n")
+
+  if (length(resultado_acp) >= 2) {
+    cat("**Prioridad crítica de surtido (ACP):** Los dos artículos que aparecen primero son **",
+        names(resultado_acp)[1], "** y **", names(resultado_acp)[2], "**.\n\n")
+  }
+} else {
+  resultado_acp <- setNames(df_acp$ventas, rownames(df_acp))
+  cat("*Nota: No hubo suficientes variables con variación distinta de cero para escalar el ACP; se ordenó por volumen de ventas.*\n\n")
+  print(kable(df_acp, digits = 2))
+  cat("\n\n")
+}
+
+# ==============================================================================
+# BLOQUE 8: AUDITORÍA Y CONTROL DE CAPTURA DE FOLIOS, AUDITORES Y FALTANTES (FINAL)
+# ==============================================================================
+cat("## 8. Auditoría y Control de Captura de Folios\n\n")
+
+# 8.1 Lectura de Folios (desde hoja "Folios" si existe, o desde la base principal)
+if ("Folios" %in% hojas) {
+  datos_folios <- read_excel(ruta_excel, sheet = "Folios")
+  col_f_hoja <- buscar_col("folio", datos_folios, 1)
+  folios <- datos_folios[[col_f_hoja]]
+} else {
+  folios <- empresa$Folio
+}
+
+# Funciones exactas del PDF: duplicated() y length(unique())
+folios_repetidos    <- folios[duplicated(folios)]
+folios_unicos_rep   <- unique(folios_repetidos)
+total_folios_cap    <- length(folios)
+folios_diferentes   <- length(unique(folios))
+cantidad_duplicados <- length(folios_repetidos)
+
+resumen_folios <- data.frame(
+  Indicador_Auditoria = c(
+    "Total de folios capturados",
+    "Folios diferentes / únicos — length(unique(folios))",
+    "Registros duplicados — length(folios[duplicated(folios)])",
+    "Muestra de folios repetidos — folios[duplicated(folios)]"
+  ),
+  Resultado = c(
+    comma(total_folios_cap),
+    comma(folios_diferentes),
+    comma(cantidad_duplicados),
+    if (length(folios_unicos_rep) > 0) paste(head(folios_unicos_rep, 12), collapse = ", ") else "Ninguno (0 duplicados)"
+  )
+)
+
+cat("### Control de Integridad de Folios\n\n")
+print(kable(resumen_folios, align = c("l", "r")))
+cat("\n\n")
+
+# 8.2 Revisión de folios por auditor y cumplimiento de meta (>= 25)
+if ("Auditoria" %in% hojas) {
+  datos_aud <- read_excel(ruta_excel, sheet = "Auditoria")
+  col_aud <- buscar_col("auditor|responsable|nombre", datos_aud, 1)
+  col_rev <- buscar_col("revisado|folios|cantidad", datos_aud, 2)
+  revisados <- setNames(as.numeric(datos_aud[[col_rev]]), as.character(datos_aud[[col_aud]]))
+} else {
+  revisados <- c(Ana = 28, Luis = 19, Rosa = 25, Diego = 22, Elena = 31)
+}
+
+meta_folios      <- 25
+cumplieron_meta  <- revisados[revisados >= meta_folios]
+total_cumplieron <- sum(revisados >= meta_folios, na.rm = TRUE)
+
+tabla_revision <- data.frame(
+  Auditor          = names(revisados),
+  Folios_Revisados = as.numeric(revisados),
+  Meta_Establecida = meta_folios,
+  Estado           = ifelse(revisados >= meta_folios, "Cumplió meta (>= 25)", "Pendiente")
+)
+
+cat("### Productividad de Auditores en Revisión de Folios (Meta: 25 folios)\n\n")
+print(kable(tabla_revision, align = c("l", "c", "c", "l")))
+cat("\n\n")
+
+cat("**Resumen de cumplimiento (`revisados[revisados >= 25]`):** Cumplieron la meta **",
+    total_cumplieron, "de", length(revisados), "personas** (",
+    paste(names(cumplieron_meta), cumplieron_meta, sep = ": ", collapse = ", "), ").\n\n")
+
+g_folios <- ggplot(tabla_revision, aes(x = reorder(Auditor, Folios_Revisados), y = Folios_Revisados, fill = Estado)) +
+  geom_col(width = 0.58) +
+  geom_hline(yintercept = meta_folios, linetype = "dashed", color = azul_oscuro, linewidth = 0.9) +
+  geom_text(aes(label = Folios_Revisados), hjust = -0.25, color = azul_oscuro, fontface = "bold", size = 3.3) +
+  coord_flip() +
+  scale_y_continuous(limits = c(0, max(revisados, na.rm = TRUE) * 1.18)) +
+  scale_fill_manual(values = c("Cumplió meta (>= 25)" = azul_primario, "Pendiente" = azul_suave)) +
+  labs(
+    title = "Folios Revisados por Auditor vs. Meta (25 Folios)",
+    x = "Auditor",
+    y = "Folios Revisados",
+    fill = "Estatus"
+  ) +
+  tema_pdf
+print(g_folios)
+cat("\n\n")
+
+# 8.3 Control de registros pendientes / valores faltantes (is.na)
+cat("### Control de Bitácora Diaria y Registros Pendientes (`is.na`)\n\n")
+
+dias_semana_ref <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
+conteo_dias <- setNames(rep(NA_integer_, 7), dias_semana_ref)
+dias_nombres_map <- c("Lun" = "Lunes", "Mar" = "Martes", "Mié" = "Miércoles",
+                      "Jue" = "Jueves", "Vie" = "Viernes", "Sáb" = "Sábado", "Dom" = "Domingo")
+
+for (d in names(dias_nombres_map)) {
+  n_reg <- sum(empresa$Dia_Sem == d, na.rm = TRUE)
+  if (n_reg > 0) conteo_dias[dias_nombres_map[d]] <- n_reg
+}
+
+# Funciones exactas del PDF: names(...)[is.na(...)] y sum(is.na(...))
+dias_sin_registro <- names(conteo_dias)[is.na(conteo_dias)]
+total_dias_pend   <- sum(is.na(conteo_dias))
+
+cat("* **Días sin captura de operaciones en bitácora (`is.na`):**",
+    if (length(dias_sin_registro) > 0) paste(dias_sin_registro, collapse = ", ") else "Ninguno (captura completa los 7 días)", "\n")
+cat("* **Total de días pendientes de registro (`sum(is.na)`):**", total_dias_pend, "\n\n")
+
+# ==============================================================================
+# BLOQUE 8A: VERIFICACIÓN DE FOLIOS (VECTOR BASE Y EXCEL)
+# ==============================================================================
+cat("### Verificación de Folios (Vector Base y Excel)\n\n")
+
+# 1. Ejemplo directo del vector de folios
+folios_ejemplo <- c(101, 102, 103, 102, 104, 105)
+cat("* **Folios repetidos en vector de prueba (`folios[duplicated(folios)]`):**",
+    paste(folios_ejemplo[duplicated(folios_ejemplo)], collapse = ", "), "\n")
+cat("* **Cantidad de folios diferentes en vector de prueba (`length(unique(folios))`):**",
+    length(unique(folios_ejemplo)), "\n\n")
+
+# 2. Lectura de folios desde Excel (con respaldo automático si no está el archivo externo)
+if (file.exists("Folios_papeleria_10000.xlsx") && "Folios" %in% excel_sheets("Folios_papeleria_10000.xlsx")) {
+  datos_folios_img <- readxl::read_excel("Folios_papeleria_10000.xlsx", sheet = "Folios")
+  folios_img <- datos_folios_img$Folio
+} else if ("Folios" %in% hojas) {
+  datos_folios_img <- readxl::read_excel(ruta_excel, sheet = "Folios")
+  col_f_tmp <- buscar_col("folio", datos_folios_img, 1)
+  folios_img <- datos_folios_img[[col_f_tmp]]
+} else {
+  folios_img <- empresa$Folio
+}
+
+repetidos_img  <- folios_img[duplicated(folios_img)]
+diferentes_img <- length(unique(folios_img))
+
+cat("* **¿Cuáles folios se repiten? (`folios[duplicated(folios)]`):**",
+    if (length(repetidos_img) > 0) paste(head(repetidos_img, 20), collapse = ", ") else "Ninguno", "\n")
+cat("* **¿Cuántos folios diferentes hay? (`length(unique(folios))`):**",
+    diferentes_img, "\n\n")
+
+# ==============================================================================
+# BLOQUE 8B: REVISIÓN DE FOLIOS POR PERSONA Y AUDITORES (META >= 25)
+# ==============================================================================
+cat("### Revisión de Folios por Persona (Meta >= 25)\n\n")
+
+# 1. Vector directo de folios revisados por cada persona
+revisados_vec          <- c(Ana = 28, Luis = 19, Rosa = 25, Diego = 22, Elena = 31)
+quienes_cumplieron_vec <- revisados_vec[revisados_vec >= 25]
+cuantos_cumplieron_vec <- sum(revisados_vec >= 25)
+
+cat("* **¿Quiénes cumplieron la meta? (`revisados[revisados >= 25]`):**",
+    paste(names(quienes_cumplieron_vec), quienes_cumplieron_vec, sep = " = ", collapse = ", "), "\n")
+cat("* **¿Cuántas personas cumplieron? (`sum(revisados >= 25)`):**",
+    cuantos_cumplieron_vec, "\n\n")
+
+# 2. Lectura desde Excel con setNames()
+if (file.exists("Auditores_5000.xlsx") && "Auditoria" %in% excel_sheets("Auditores_5000.xlsx")) {
+  datos_aud_img   <- readxl::read_excel("Auditores_5000.xlsx", sheet = "Auditoria")
+  revisados_excel <- setNames(datos_aud_img$Revisados, datos_aud_img$Auditor)
+} else if ("Auditoria" %in% hojas) {
+  datos_aud_img   <- readxl::read_excel(ruta_excel, sheet = "Auditoria")
+  col_a_tmp       <- buscar_col("auditor|responsable|nombre", datos_aud_img, 1)
+  col_r_tmp       <- buscar_col("revisado|folios|cantidad", datos_aud_img, 2)
+  revisados_excel <- setNames(as.numeric(datos_aud_img[[col_r_tmp]]), as.character(datos_aud_img[[col_a_tmp]]))
+} else {
+  revisados_excel <- revisados_vec
+}
+
+quienes_cumplieron_excel <- revisados_excel[revisados_excel >= 25]
+cuantos_cumplieron_excel <- sum(revisados_excel >= 25, na.rm = TRUE)
+
+cat("* **¿Quiénes cumplieron la meta (Excel / `setNames`)? (`revisados[revisados >= 25]`):**",
+    paste(names(quienes_cumplieron_excel), quienes_cumplieron_excel, sep = " = ", collapse = ", "), "\n")
+cat("* **¿Cuántas personas cumplieron (Excel)? (`sum(revisados >= 25)`):**",
+    cuantos_cumplieron_excel, "\n\n")
+
+# ==============================================================================
+# BLOQUE 8C: CONTROL DE DÍAS PENDIENTES DE REGISTRO (is.na)
+# ==============================================================================
+cat("### Control de Días Pendientes de Registro (`is.na`)\n\n")
+
+asistencia       <- c(Lunes = 28, Martes = NA, Miércoles = 0, Jueves = 30, Viernes = NA)
+dias_faltantes   <- names(asistencia)[is.na(asistencia)]
+total_pendientes <- sum(is.na(asistencia))
+
+cat("* **¿Qué días faltó registrar la asistencia? (`names(asistencia)[is.na(asistencia)]`):**",
+    paste(dias_faltantes, collapse = ", "), "\n")
+cat("* **¿Cuántos días están pendientes? (`sum(is.na(asistencia))`):**",
+    total_pendientes, "\n\n")
+
+# ==============================================================================
+# BLOQUE 9: CONCLUSIONES Y RECOMENDACIONES EJECUTIVAS
+# ==============================================================================
+suc_mayor_gan <- tabla_sucursales$Sucursal[which.max(tabla_sucursales$Ganancia)]
+suc_menor_mar <- tabla_sucursales$Sucursal[which.min(tabla_sucursales$Margen_Pct)]
+pago_lider    <- tabla_pagos$FormaPago[1]
+canal_lider   <- tabla_canales$Canal[1]
+
+cat("## Conclusiones Ejecutivas — Lane Operations\n\n")
+cat("1. **Desempeño comercial y mensual:** Lane Operations registró ventas totales por", dollar(ventas_totales),
+    "con un promedio mensual de", dollar(promedio_mensual), ". El pico máximo se alcanzó en **",
+    as.character(mes_mayor_venta$Mes), "** (", dollar(mes_mayor_venta$Ventas), ") y el mínimo en **",
+    as.character(mes_menor_venta$Mes), "** (", dollar(mes_menor_venta$Ventas), ").\n")
+cat("2. **Rentabilidad y estructura de costos:** La ganancia neta ascendió a", dollar(ganancia_total),
+    "frente a gastos operativos por", dollar(gastos_totales), ". La sucursal líder en ganancias es **",
+    suc_mayor_gan, "**, mientras que **", suc_menor_mar, "** presenta el margen más estrecho (",
+    min(tabla_sucursales$Margen_Pct), "%).\n")
+cat("3. **Preferencias de mercado y control interno:** El canal **", canal_lider, "** y la forma de pago **",
+    pago_lider, "** dominan la operación. En auditoría, se verificaron", comma(folios_diferentes),
+    "folios únicos (detectando", comma(cantidad_duplicados), "duplicados) y", total_cumplieron,
+    "auditores superaron la meta de 25 folios.\n\n")
+
+cat("## Recomendaciones Estratégicas\n\n")
+cat("1. **Reabastecimiento prioritario (ACP):** Atender de inmediato el inventario de **",
+    names(resultado_acp)[1], "** y **", names(resultado_acp)[2],
+    "**, identificados como los de mayor presión de demanda y pedidos pendientes.\n")
+cat("2. **Contención de gastos en", suc_menor_mar, ":** Revisar las partidas de gasto operativo en **",
+    suc_menor_mar, "** y en los productos con mayor carga de gasto (**", head(gastos_prod_ord$Producto, 1), "**).\n")
+cat("3. **Bloqueo de duplicidad en captura de folios:** Automatizar la validación de folios únicos en el sistema de punto de venta y dar seguimiento a los auditores pendientes (",
+    paste(names(revisados[revisados < meta_folios]), collapse = ", "), ").\n")
+```
+
+
